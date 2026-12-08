@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from . import config
 from .data import prepare_cmapss, prepare_mfpt, resource_json, write_json
 from .runner import evaluate, train_reference, workspace
 
@@ -46,12 +47,35 @@ def main():
     agent.add_argument("--cli", type=Path, required=True, help="Path to a native Codex CLI executable")
     agent.add_argument("--model-base-url", default="https://api.deepseek.com/", help="HTTPS Responses-compatible provider endpoint")
     agent.add_argument("--epochs", type=int, default=1, help="Epochs for the initial reference submission")
-    agent.add_argument("--timeout", type=int, default=1200)
-    agent.add_argument("--max-requests", type=int, default=40)
-    agent.add_argument("--max-input-tokens", type=int, default=4000000)
-    agent.add_argument("--max-output-tokens", type=int, default=65536)
-    agent.add_argument("--max-output-per-request", type=int, default=8192)
+    agent.add_argument("--timeout", type=int, default=config.TIMEOUT,
+                       help="Session budget in seconds (model first-byte waits excluded per config)")
+    agent.add_argument("--max-requests", type=int, default=config.MAX_REQUESTS)
+    agent.add_argument("--max-input-tokens", type=int, default=config.MAX_INPUT_TOKENS)
+    agent.add_argument("--max-output-tokens", type=int, default=config.MAX_OUTPUT_TOKENS)
+    agent.add_argument("--max-output-per-request", type=int, default=config.MAX_OUTPUT_PER_REQUEST)
     agent.add_argument("--smoke", action="store_true", help="Check plumbing with the fitted starter; not a scientific Agent comparison")
+    from .planexec import DEFAULT_MAX_STEPS
+    def handwritten(name, help):
+        """A hand-written control flow: the agent budgets, the chat-completions endpoint and the reasoning effort."""
+        parser = sub.add_parser(name, help=help)
+        parser.add_argument("--data-root", type=Path, required=True)
+        parser.add_argument("--run-dir", type=Path, required=True)
+        parser.add_argument("--model-base-url", default="https://api.deepseek.com/", help="HTTPS chat-completions-compatible provider endpoint")
+        parser.add_argument("--epochs", type=int, default=1, help="Epochs for the initial reference submission")
+        parser.add_argument("--timeout", type=int, default=config.TIMEOUT,
+                            help="Session budget in seconds (model first-byte waits excluded per config)")
+        parser.add_argument("--max-requests", type=int, default=config.MAX_REQUESTS)
+        parser.add_argument("--max-input-tokens", type=int, default=config.MAX_INPUT_TOKENS)
+        parser.add_argument("--max-output-tokens", type=int, default=config.MAX_OUTPUT_TOKENS)
+        parser.add_argument("--max-output-per-request", type=int, default=config.MAX_OUTPUT_PER_REQUEST)
+        parser.add_argument("--smoke", action="store_true", help="Check plumbing with the fitted starter; not a scientific Agent comparison")
+        parser.add_argument("--reasoning-effort", choices=["low", "high", "max"],
+                            help="Send an explicit reasoning effort (default: the model's own default)")
+        return parser
+    pe = handwritten("planexec", "Run the hand-written plan-and-execute agent in the isolated training workspace and score its submission")
+    pe.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS, help="Plan steps to execute at most (two model requests each; default: as many as the request budget allows)")
+    pe.add_argument("--no-replan", action="store_true", help="Plan once and execute every step without replanning")
+    handwritten("react", "Run the hand-written ReAct agent in the isolated training workspace and score its submission")
     serve = sub.add_parser("serve", help="Run the PHMForge-compatible MCP/JSONL server")
     serve.add_argument("--data-root", type=Path, required=True)
     serve.add_argument("--out", type=Path, required=True)
@@ -84,11 +108,12 @@ def main():
     scenarios_agent.add_argument("--cli", required=True, type=Path)
     scenarios_agent.add_argument("--model-base-url", default="https://api.deepseek.com/")
     scenarios_agent.add_argument("--epochs", type=int, default=1)
-    scenarios_agent.add_argument("--timeout", type=int, default=1200)
-    scenarios_agent.add_argument("--max-requests", type=int, default=40)
-    scenarios_agent.add_argument("--max-input-tokens", type=int, default=4000000)
-    scenarios_agent.add_argument("--max-output-tokens", type=int, default=65536)
-    scenarios_agent.add_argument("--max-output-per-request", type=int, default=8192)
+    scenarios_agent.add_argument("--timeout", type=int, default=config.TIMEOUT,
+                                 help="Session budget in seconds (model first-byte waits excluded per config)")
+    scenarios_agent.add_argument("--max-requests", type=int, default=config.MAX_REQUESTS)
+    scenarios_agent.add_argument("--max-input-tokens", type=int, default=config.MAX_INPUT_TOKENS)
+    scenarios_agent.add_argument("--max-output-tokens", type=int, default=config.MAX_OUTPUT_TOKENS)
+    scenarios_agent.add_argument("--max-output-per-request", type=int, default=config.MAX_OUTPUT_PER_REQUEST)
     scenarios_agent.add_argument("--smoke", action="store_true")
     scenarios_agent.add_argument("--research-alternative", action="store_true", help="Explicitly select a related experiment for an unavailable original target")
     scenarios_all = scenarios_sub.add_parser("run-all", help="Run the default 55 entries; additional sources require an explicit flag")
@@ -133,11 +158,11 @@ def main():
             if name == "agent":
                 item.add_argument("--cli", required=True, type=Path)
                 item.add_argument("--model-base-url", required=True)
-                item.add_argument("--timeout", type=int, default=1200)
-                item.add_argument("--max-requests", type=int, default=40)
-                item.add_argument("--max-input-tokens", type=int, default=4000000)
-                item.add_argument("--max-output-tokens", type=int, default=65536)
-                item.add_argument("--max-output-per-request", type=int, default=8192)
+                item.add_argument("--timeout", type=int, default=config.TIMEOUT)
+                item.add_argument("--max-requests", type=int, default=config.MAX_REQUESTS)
+                item.add_argument("--max-input-tokens", type=int, default=config.MAX_INPUT_TOKENS)
+                item.add_argument("--max-output-tokens", type=int, default=config.MAX_OUTPUT_TOKENS)
+                item.add_argument("--max-output-per-request", type=int, default=config.MAX_OUTPUT_PER_REQUEST)
                 item.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     if args.command == "environment":
@@ -243,6 +268,17 @@ def main():
         result = run_agent(args.data_root, args.run_dir, args.cli, args.model_base_url,
             args.epochs, args.timeout, args.max_requests, args.max_input_tokens,
             args.max_output_tokens, args.max_output_per_request, args.smoke)
+    elif args.command == "planexec":
+        from .planexec import run_planexec
+        result = run_planexec(args.data_root, args.run_dir, args.model_base_url, args.epochs, args.timeout,
+                              args.max_requests, args.max_input_tokens, args.max_output_tokens,
+                              args.max_output_per_request, args.smoke, max_steps=args.max_steps,
+                              replan=not args.no_replan, reasoning_effort=args.reasoning_effort)
+    elif args.command == "react":
+        from .react import run_react
+        result = run_react(args.data_root, args.run_dir, args.model_base_url, args.epochs, args.timeout,
+                           args.max_requests, args.max_input_tokens, args.max_output_tokens,
+                           args.max_output_per_request, args.smoke, reasoning_effort=args.reasoning_effort)
     elif args.command == "run-reference":
         run = args.run_dir.resolve()
         if run.exists():
@@ -262,7 +298,8 @@ def main():
                    "--output", str(args.out.resolve()), "--transport", args.transport]
         return subprocess.call(command)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
-    return 1 if args.command == 'scenario' and args.scenario_command == 'run-all' and result['status'] == 'completed_with_failures' else 0
+    failed = args.command == 'scenario' and args.scenario_command == 'run-all' and result['status'] == 'completed_with_failures'
+    return 1 if failed or (args.command in ('planexec', 'react') and result['status'] != 'completed') else 0
 
 
 if __name__ == "__main__":
